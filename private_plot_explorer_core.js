@@ -11,7 +11,7 @@
 
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const API = 'https://api.zeta-ai.io';
-  const CORE_VERSION = '1.11.0';
+  const CORE_VERSION = '1.11.1';
   const UI_ID = 'zeta-private-plot-explorer-v1';
   const STATE_KEY = 'zeta_private_plot_explorer_state_v1';
   const POS_KEY = 'zeta_private_plot_explorer_pos_v1';
@@ -664,32 +664,141 @@
     }
   }
 
+  function creatorProfileUrl(p) {
+    const creatorId = String(p?.creator?.id || '').trim();
+    if (creatorId) {
+      return `${location.origin}/ko/creators/${encodeURIComponent(creatorId)}/profile`;
+    }
+    const username = String(p?.creator?.username || '').trim();
+    return username ? `${location.origin}/@${encodeURIComponent(username)}` : '';
+  }
+
+  function lockedDetailContent(p) {
+    // Keep every non-room-specific field once. Sensitive browser/auth fields are
+    // removed recursively by sanitizeExportValue(). Identical locked copies can
+    // therefore share one detail variant without inflating the JSON.
+    const skip = new Set([
+      'id', 'originatedId', 'status', 'isPrivate',
+      'createdAt', 'updatedAt', 'modifiedAt', 'interactionCount'
+    ]);
+    const detail = {};
+    for (const [key, value] of Object.entries(p || {})) {
+      if (!skip.has(key)) detail[key] = value;
+    }
+    return sanitizeExportValue(detail);
+  }
+
   function buildLockedExportPayload() {
-    const plots = allPlots
-      .filter(p => p && p.status !== 'DELETED' && p.status !== 'PRERELEASE' && p.isPrivate === true && p.originatedId != null)
-      .map(p => ({
-        lockedPlotId: String(p.id),
-        originatedPlotId: String(p.originatedId),
-        lockedProfileUrl: `${location.origin}/ko/plots/${encodeURIComponent(p.id)}/profile`,
-        originalProfileUrl: `${location.origin}/ko/plots/${encodeURIComponent(p.originatedId)}/profile`,
+    const eligible = allPlots.filter(
+      p => p && p.status !== 'DELETED' && p.status !== 'PRERELEASE' &&
+           p.isPrivate === true && p.originatedId != null
+    );
+    const groups = new Map();
+
+    for (const p of eligible) {
+      const originalId = String(p.originatedId || '').trim();
+      const lockedId = String(p.id || '').trim();
+      if (!originalId || !lockedId) continue;
+
+      let group = groups.get(originalId);
+      if (!group) {
+        const creatorId = String(p?.creator?.id || '').trim();
+        group = {
+          originatedPlotId: originalId,
+          originalProfileUrl: `${location.origin}/ko/plots/${encodeURIComponent(originalId)}/profile`,
+          title: String(p.name || ''),
+          creatorId,
+          creatorNickname: String(p?.creator?.nickname || ''),
+          creatorUsername: String(p?.creator?.username || ''),
+          creatorProfileUrl: creatorProfileUrl(p),
+          characterNames: [],
+          createdAt: p.createdAt || null,
+          updatedAt: p.updatedAt || p.modifiedAt || null,
+          lockedRooms: [],
+          detailVariants: [],
+          _variantByContent: new Map()
+        };
+        groups.set(originalId, group);
+      }
+
+      const detailContent = lockedDetailContent(p);
+      const detailKey = JSON.stringify(detailContent);
+      let variantId = group._variantByContent.get(detailKey);
+      if (!variantId) {
+        variantId = `v${group.detailVariants.length + 1}`;
+        group._variantByContent.set(detailKey, variantId);
+        group.detailVariants.push({
+          variantId,
+          sourceLockedPlotId: lockedId,
+          sourceUpdatedAt: p.updatedAt || p.modifiedAt || null,
+          content: detailContent,
+          fieldInventory: getFieldInventory(p)
+        });
+      }
+
+      const names = (Array.isArray(p?.characters) ? p.characters : [])
+        .map(c => String(c?.name || '').trim())
+        .filter(Boolean);
+      for (const name of names) {
+        if (!group.characterNames.includes(name)) group.characterNames.push(name);
+      }
+
+      const updatedAt = p.updatedAt || p.modifiedAt || null;
+      if (Date.parse(updatedAt || '') > Date.parse(group.updatedAt || '')) {
+        group.title = String(p.name || group.title || '');
+        group.creatorId = String(p?.creator?.id || group.creatorId || '');
+        group.creatorNickname = String(p?.creator?.nickname || group.creatorNickname || '');
+        group.creatorUsername = String(p?.creator?.username || group.creatorUsername || '');
+        group.creatorProfileUrl = creatorProfileUrl(p) || group.creatorProfileUrl;
+        group.updatedAt = updatedAt;
+      }
+
+      group.lockedRooms.push({
+        lockedPlotId: lockedId,
+        lockedProfileUrl: `${location.origin}/ko/plots/${encodeURIComponent(lockedId)}/profile`,
         title: String(p.name || ''),
-        creatorNickname: String(p?.creator?.nickname || ''),
-        creatorUsername: String(p?.creator?.username || ''),
-        characterNames: (Array.isArray(p?.characters) ? p.characters : [])
-          .map(c => String(c?.name || '').trim())
-          .filter(Boolean),
+        characterNames: names,
+        interactionCount: Number(p.interactionCount || 0),
+        detailVariant: variantId,
         createdAt: p.createdAt || null,
-        updatedAt: p.updatedAt || p.modifiedAt || null
-      }));
+        updatedAt
+      });
+    }
+
+    const originals = [...groups.values()].map(group => {
+      const {_variantByContent, ...serializable} = group;
+      return serializable;
+    });
+    // Keep the compact v1-compatible room list so the existing Notion linker
+    // still works while the recovery-card importer is being upgraded for v2.
+    const plots = eligible.map(p => ({
+      lockedPlotId: String(p.id),
+      originatedPlotId: String(p.originatedId),
+      lockedProfileUrl: `${location.origin}/ko/plots/${encodeURIComponent(p.id)}/profile`,
+      originalProfileUrl: `${location.origin}/ko/plots/${encodeURIComponent(p.originatedId)}/profile`,
+      title: String(p.name || ''),
+      creatorId: String(p?.creator?.id || ''),
+      creatorNickname: String(p?.creator?.nickname || ''),
+      creatorUsername: String(p?.creator?.username || ''),
+      creatorProfileUrl: creatorProfileUrl(p),
+      characterNames: (Array.isArray(p?.characters) ? p.characters : [])
+        .map(c => String(c?.name || '').trim())
+        .filter(Boolean),
+      createdAt: p.createdAt || null,
+      updatedAt: p.updatedAt || p.modifiedAt || null
+    }));
 
     return {
       schema: 'zeta-locked-public-plots',
-      schemaVersion: 1,
+      schemaVersion: 2,
       coreVersion: CORE_VERSION,
       exportedAt: new Date().toISOString(),
       zetaOrigin: location.origin,
-      count: plots.length,
-      plots
+      count: eligible.length,
+      roomCount: eligible.length,
+      originalCount: originals.length,
+      plots,
+      originals
     };
   }
 
@@ -893,7 +1002,9 @@
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, 'Z');
     const filename = `zeta_locked_public_plots_${stamp}.json`;
     downloadJsonFile(filename, payload);
-    setStatus(`가둔 공캐 ${payload.count}개 JSON 저장 완료 · ${filename}`);
+    setStatus(
+      `가둔 공캐 방 ${payload.roomCount}개 · 원본 ${payload.originalCount}개 JSON 저장 완료 · ${filename}`
+    );
   }
 
   function exportPersonalPlots() {
