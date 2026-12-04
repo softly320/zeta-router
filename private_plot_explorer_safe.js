@@ -1,5 +1,5 @@
 /*
- * 비캐 검색·정리기 안전 패치 로더 (v1.12.0)
+ * 비캐 검색·정리기 안전 패치 로더 (v1.12.1 · 계정별 동기화 기록)
  * - 원본 private_plot_explorer_core.js를 불러와서
  *   자동화 감지 방지 패치(랜덤 대기·재시도·쿨다운·새 비캐만·응답 구조 감지)를 적용한 뒤 실행.
  * - 원본이 바뀌어 패치가 안 맞으면 실행하지 않고 알려줌(빠르게 긁는 원본이 그대로 돌지 않게).
@@ -31,7 +31,7 @@ const OPS = [
       "  const CORE_VERSION = '1.11.1';"
     ].join("\n"),
     n: [
-      "  const CORE_VERSION = '1.12.0';",
+      "  const CORE_VERSION = '1.12.1';",
       "  // v1.12: 자동화 감지 방지 — 페이지 사이 랜덤 대기, 429/5xx 재시도(점점 길게),",
       "  // 재로딩 쿨다운, 새 비캐만 불러오기(증분), 응답 구조 변경 감지.",
       "  const SYNC_KEY = 'zeta_private_plot_explorer_sync_v1';",
@@ -82,12 +82,30 @@ const OPS = [
       "    return new Promise(r => setTimeout(r, ms));",
       "  }",
       "",
+      "  // 계정마다 동기화 기록을 따로 보관 (로그인 토큰 안의 계정 ID 사용, 토큰 자체는 저장 안 함)",
+      "  function accountId() {",
+      "    try {",
+      "      const t = String(auth || '').replace(/^Bearer\\s+/i, '');",
+      "      let b = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');",
+      "      while (b.length % 4) b += '=';",
+      "      const p = JSON.parse(decodeURIComponent(escape(atob(b))));",
+      "      const id = p.sub || p.userId || p.user_id || p.uid || p.id;",
+      "      if (id) return String(id);",
+      "    } catch {}",
+      "    return '';",
+      "  }",
+      "",
+      "  function syncKey() {",
+      "    const id = accountId();",
+      "    return id ? `${SYNC_KEY}_${id}` : SYNC_KEY;",
+      "  }",
+      "",
       "  function loadSync() {",
-      "    try { return JSON.parse(localStorage.getItem(SYNC_KEY) || 'null') || {}; } catch { return {}; }",
+      "    try { return JSON.parse(localStorage.getItem(syncKey()) || 'null') || {}; } catch { return {}; }",
       "  }",
       "",
       "  function saveSync(patch) {",
-      "    try { localStorage.setItem(SYNC_KEY, JSON.stringify({ ...loadSync(), ...patch })); } catch {}",
+      "    try { localStorage.setItem(syncKey(), JSON.stringify({ ...loadSync(), ...patch })); } catch {}",
       "  }",
       "",
       "  function fmtTime(iso) {",
@@ -270,6 +288,7 @@ const OPS = [
     n: [
       "    return {",
       "      loadMode: lastLoadMode,",
+      "      account: accountId(),",
       "      schema: 'zeta-personal-private-plots',"
     ].join("\n") },
   { t: "r",
@@ -280,6 +299,7 @@ const OPS = [
     n: [
       "    return {",
       "      loadMode: lastLoadMode,",
+      "      account: accountId(),",
       "      schema: 'zeta-locked-public-plots',"
     ].join("\n") },
   { t: "r",
